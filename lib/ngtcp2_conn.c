@@ -8428,44 +8428,28 @@ static int conn_recv_new_connection_id(ngtcp2_conn *conn,
   size_t len;
   ngtcp2_pv *pv = conn->pv;
   int rv;
+  int dup;
   size_t extra_dcid = 0;
 
   if (conn->dcid.current.cid.datalen == 0) {
     return NGTCP2_ERR_PROTO;
   }
 
-  if (ngtcp2_gaptr_is_pushed(&conn->dcid.seqgap, fr->seq, 1)) {
-    return 0;
-  }
-
-  rv = ngtcp2_gaptr_push(&conn->dcid.seqgap, fr->seq, 1);
-  if (rv != 0) {
-    return rv;
-  }
-
-  if (ngtcp2_ksl_len(&conn->dcid.seqgap.gap) > 32) {
-    ngtcp2_gaptr_drop_first_gap(&conn->dcid.seqgap);
-  }
-
-  /* We now assume that fr->seq is unique. */
-
   if (fr->retire_prior_to > fr->seq) {
     return NGTCP2_ERR_FRAME_ENCODING;
   }
 
-  if (ngtcp2_cid_eq(&conn->dcid.current.cid, &fr->cid)) {
-    return NGTCP2_ERR_PROTO;
-  }
+  dup = ngtcp2_gaptr_is_pushed(&conn->dcid.seqgap, fr->seq, 1);
 
-  if (pv && (ngtcp2_cid_eq(&pv->dcid.cid, &fr->cid) ||
-             ((pv->flags & NGTCP2_PV_FLAG_FALLBACK_PRESENT) &&
-              ngtcp2_cid_eq(&pv->fallback_dcid.cid, &fr->cid)))) {
-    return NGTCP2_ERR_PROTO;
-  }
+  if (!dup) {
+    rv = ngtcp2_gaptr_push(&conn->dcid.seqgap, fr->seq, 1);
+    if (rv != 0) {
+      return rv;
+    }
 
-  rv = ngtcp2_dcidtr_verify_cid_uniqueness(&conn->dcid.dtr, &fr->cid);
-  if (rv != 0) {
-    return rv;
+    if (ngtcp2_ksl_len(&conn->dcid.seqgap.gap) > 32) {
+      ngtcp2_gaptr_drop_first_gap(&conn->dcid.seqgap);
+    }
   }
 
   if (conn->dcid.retire_prior_to < fr->retire_prior_to) {
@@ -8476,7 +8460,7 @@ static int conn_recv_new_connection_id(ngtcp2_conn *conn,
     if (rv != 0) {
       return rv;
     }
-  } else if (fr->seq < conn->dcid.retire_prior_to) {
+  } else if (!dup && fr->seq < conn->dcid.retire_prior_to) {
     /* If packets are reordered, we might have retire_prior_to which
        is larger than fr->seq.
 
@@ -8495,6 +8479,27 @@ static int conn_recv_new_connection_id(ngtcp2_conn *conn,
     }
 
     return conn_enqueue_retire_connection_id(conn, fr->seq);
+  }
+
+  if (dup) {
+    return 0;
+  }
+
+  /* We now assume that fr->seq is unique. */
+
+  if (ngtcp2_cid_eq(&conn->dcid.current.cid, &fr->cid)) {
+    return NGTCP2_ERR_PROTO;
+  }
+
+  if (pv && (ngtcp2_cid_eq(&pv->dcid.cid, &fr->cid) ||
+             ((pv->flags & NGTCP2_PV_FLAG_FALLBACK_PRESENT) &&
+              ngtcp2_cid_eq(&pv->fallback_dcid.cid, &fr->cid)))) {
+    return NGTCP2_ERR_PROTO;
+  }
+
+  rv = ngtcp2_dcidtr_verify_cid_uniqueness(&conn->dcid.dtr, &fr->cid);
+  if (rv != 0) {
+    return rv;
   }
 
   len = ngtcp2_dcidtr_unused_or_bound_len(&conn->dcid.dtr);

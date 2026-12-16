@@ -11725,6 +11725,53 @@ void test_ngtcp2_conn_recv_new_connection_id(void) {
 
   ngtcp2_conn_del(conn);
 
+  /* A duplicate NEW_CONNECTION_ID frame with an increased Retire Prior
+     To is processed. */
+  setup_default_client(&conn);
+  ngtcp2_tpe_init_conn(&tpe, conn);
+
+  /* This will send NEW_CONNECTION_ID frames */
+  spktlen = ngtcp2_conn_write_pkt(conn, NULL, NULL, buf, sizeof(buf), ++t);
+
+  assert_ptrdiff(0, <, spktlen);
+
+  fr.new_connection_id = (ngtcp2_new_connection_id){
+    .type = NGTCP2_FRAME_NEW_CONNECTION_ID,
+    .seq = 1,
+    .cid = cid,
+    .token = token,
+  };
+
+  pktlen = ngtcp2_tpe_write_1rtt(&tpe, buf, sizeof(buf), &fr, 1);
+
+  rv = ngtcp2_conn_read_pkt(conn, &null_path.path, NULL, buf, pktlen, ++t);
+
+  assert_int(0, ==, rv);
+  assert_size(1, ==, ngtcp2_dcidtr_unused_len(&conn->dcid.dtr));
+  assert_uint64(0, ==, conn->dcid.current.seq);
+  assert_uint64(0, ==, conn->dcid.retire_prior_to);
+
+  fr.new_connection_id.retire_prior_to = 1;
+
+  pktlen = ngtcp2_tpe_write_1rtt(&tpe, buf, sizeof(buf), &fr, 1);
+
+  rv = ngtcp2_conn_read_pkt(conn, &null_path.path, NULL, buf, pktlen, ++t);
+
+  assert_int(0, ==, rv);
+  assert_uint64(1, ==, conn->dcid.retire_prior_to);
+  assert_uint64(1, ==, conn->dcid.current.seq);
+  assert_size(0, ==, ngtcp2_dcidtr_unused_len(&conn->dcid.dtr));
+  assert_size(1, ==, ngtcp2_dcidtr_retired_len(&conn->dcid.dtr));
+  assert_size(1, ==, conn->dcid.dtr.retire_unacked.len);
+
+  frc = conn->pktns.tx.frq;
+
+  assert_uint64(NGTCP2_FRAME_RETIRE_CONNECTION_ID, ==, frc->fr.hd.type);
+  assert_uint64(0, ==, frc->fr.retire_connection_id.seq);
+  assert_null(frc->next);
+
+  ngtcp2_conn_del(conn);
+
   /* Received connection ID is immediately retired due to packet
      reordering */
   setup_default_client(&conn);
